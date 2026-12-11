@@ -121,6 +121,18 @@ if has "$CX" codex; then mkdir -p "$CX"; claude_shaped "$CX/hooks.json" SessionS
 GM="${GEMINI_HOME:-$HOME/.gemini}"   # Gemini CLI: timeouts in ms; AfterAgent fires once per turn
 if has "$GM" gemini; then mkdir -p "$GM"; claude_shaped "$GM/settings.json" SessionStart AfterAgent gemini 30000 60000; fi
 
+AGY_CFG="${ANTIGRAVITY_CONFIG_DIR:-$GM/config}" # Google Antigravity (App, IDE, agy CLI): shared ~/.gemini/config/hooks.json
+if [ -d "$GM/antigravity" ] || [ -d "$GM/antigravity-cli" ] || [ -d "$GM/antigravity-ide" ] || [ -d /Applications/Antigravity.app ] || [ -x "$HOME/.local/bin/agy" ] || command -v agy >/dev/null; then
+  mkdir -p "$AGY_CFG"; backup "$AGY_CFG/hooks.json"
+  jq_edit "$AGY_CFG/hooks.json" --arg sync "$H/memory-sync.sh" --arg ck "$H/memory-checkpoint.sh" '
+    .["ai-memories"] = {
+      SessionStart:  [{type: "command", command: ($sync + " start antigravity"), timeout: 30}],
+      PreInvocation: [{type: "command", command: ($ck + " antigravity"), timeout: 10}],
+      Stop:          [{type: "command", command: ($sync + " save antigravity"), timeout: 60}]
+    }
+  '
+fi
+
 CU="$HOME/.cursor"                   # Cursor: flat entries, sessionStart/stop, version 1
 if has "$CU" cursor; then
   mkdir -p "$CU"; backup "$CU/hooks.json" '{"version":1}'

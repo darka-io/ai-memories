@@ -1,8 +1,8 @@
 # ai-memories
 
 Shared, version-controlled memory for every coding agent on every machine: **Claude Code, Codex, Gemini CLI,
-Cursor, GitHub Copilot CLI, Kimi Code, OpenCode and Grok** all read and write the same Markdown memory, synced through
-a private git repo you own.
+Google Antigravity, Cursor, GitHub Copilot CLI, Kimi Code, OpenCode and Grok** all read and write the same Markdown
+memory, synced through a private git repo you own.
 
 Claude Code's auto-memory normally lives in `~/.claude/projects/<path-of-the-project>/memory/`: local to one machine,
 unversioned, and lost with the laptop. This repo replaces each of those folders with a symlink into git, so memory is
@@ -125,7 +125,7 @@ Kimi pulls and links project memory on `SessionStart`, then injects the memory i
 on the first `UserPromptSubmit`. The index is injected again after compaction. Kimi also gets the checkpoint reminder
 every 6th prompt and runs `memory-sync.sh save` on `Stop` and `SessionEnd`. Restart Kimi or run `/reload` after installing.
 
-## Codex, Gemini CLI, Cursor, GitHub Copilot CLI
+## Codex, Gemini CLI, Google Antigravity, Cursor, GitHub Copilot CLI
 
 These run their own hook files, not the Claude one. `install.sh` sets up each one that is installed (its config dir
 exists or its binary is on the PATH). At session start the hook runs `memory-sync.sh start <client>`, which pulls, links
@@ -136,11 +136,14 @@ every turn it runs `memory-sync.sh save`.
 |---|---|---|---|
 | Codex | `~/.codex/hooks.json` | `SessionStart` | `Stop` |
 | Gemini CLI | `~/.gemini/settings.json` | `SessionStart` | `AfterAgent` |
+| Antigravity (App, IDE, `agy`) | `~/.gemini/config/hooks.json` | `SessionStart` (+ `PreInvocation` checkpoint) | `Stop` |
 | Cursor | `~/.cursor/hooks.json` | `sessionStart` | `stop` |
 | Copilot CLI | `~/.copilot/hooks/ai-memories.json` (own file) | `sessionStart` | `agentStop` |
 
-Existing entries are kept and ours are appended; a re-run replaces ours. A config with comments in it (JSONC) is left
-untouched with a warning: add the two entries by hand. Codex asks you to trust new hooks once. Known limits: Cursor
+Existing entries are kept and ours are appended; a re-run replaces ours. Antigravity shares `~/.gemini/config/hooks.json`
+across the Desktop App, IDE and `agy` CLI, injects `global/CLAUDE.md` alongside `MEMORY.md` at session start, and gets
+the checkpoint reminder every 6th prompt via `PreInvocation`. A config with comments in it (JSONC) is left
+untouched with a warning: add the entries by hand. Codex asks you to trust new hooks once. Known limits: Cursor
 cloud agents don't run user-level hooks, and some Cursor builds have dropped `sessionStart` context in the Agents
 window; Gemini CLI hooks may need enabling in its settings depending on the version.
 

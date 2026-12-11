@@ -45,11 +45,14 @@ slug_for() {
   fi
 }
 
+home_root() { (cd "$HOME" 2>/dev/null && pwd -P) || printf '%s\n' "$HOME"; }
+
 link() {
-  local root slug target mem
+  local root slug target mem h
   root=$(root_for "$1") || return 0
+  h=$(home_root)
   # a session in $HOME or / is not a project
-  if [ "$root" = "$HOME" ] || [ "$root" = / ]; then return 0; fi
+  if [ "$root" = "$HOME" ] || [ "$root" = "$h" ] || [ "$root" = / ]; then return 0; fi
   slug=$(slug_for "$root")
   target="$REPO/projects/$slug"
   mem="$CLAUDE_PROJECTS/$(printf '%s' "$root" | sed 's/[^A-Za-z0-9]/-/g')/memory"
@@ -72,17 +75,30 @@ link() {
 pull() { t 15 git -C "$REPO" pull --rebase --autostash -q >&2 2>/dev/null || echo "ai-memories: pull failed (offline or conflict)" >&2; }
 
 commit_and_push() {
-  cd "$REPO" || return 0
+  local client="${1:-}" cont="${2:-false}"
+  cd "$REPO" || { [ "$client" = antigravity ] && echo '{}'; return 0; }
   git add -A projects
-  git diff --cached --quiet && return 0
+  if git diff --cached --quiet; then
+    [ "$client" = antigravity ] && echo '{}'
+    return 0
+  fi
   if ! "$REPO/hooks/secret-scan.sh"; then
     git reset -q
-    jq -n '{systemMessage: "ai-memories: memory change looks like it contains a secret, so it was NOT committed. Review with: git -C ~/ai-memories diff"}'
+    if [ "$client" = antigravity ]; then
+      if [ "$cont" = true ]; then
+        echo '{}'
+      else
+        jq -n '{decision: "continue", reason: "ai-memories: memory change looks like it contains a secret, so it was NOT committed. Remove the secret (review with: git -C ~/ai-memories diff) before finishing."}'
+      fi
+    else
+      jq -n '{systemMessage: "ai-memories: memory change looks like it contains a secret, so it was NOT committed. Review with: git -C ~/ai-memories diff"}'
+    fi
     return 0
   fi
   git commit -q --no-verify -m "memory: $(hostname -s) $(date -u +%Y-%m-%dT%H:%MZ)"
   pull
   t 20 git push -q origin HEAD 2>/dev/null || echo "ai-memories: push failed, will retry on next save" >&2
+  [ "$client" = antigravity ] && echo '{}'
 }
 
 KIMI_STATE_DIR="${TMPDIR:-/tmp}/ai-memories-kimi"
@@ -97,28 +113,52 @@ clear_kimi_context() {
   rm -f "$(kimi_state_file "$1")"
 }
 
+pick_cwd() {
+  local h
+  h=$(home_root)
+  jq -r --arg h "$h" '[.workspacePaths[]?, .cwd?, .workspace_roots[]?] | map(select(type == "string" and length > 0)) | (map(select(. != env.HOME and . != $h))[0] // .[0] // empty)' <<<"$1" 2>/dev/null
+}
+
+pick_session() {
+  jq -r '.session_id // .conversationId // "unknown"' <<<"$1" 2>/dev/null
+}
+
 # Clients without Claude Code's auto-memory get the index injected in their own hook format.
 context() {
-  local dir text
-  dir="$REPO/projects/$(slug_for "$(root_for "$1")")"
-  text="Shared memory for this project is $dir (git repo ~/ai-memories, synced by hooks; never run git there).
+  local root h dir text rules="" rf
+  root=$(root_for "$1")
+  h=$(home_root)
+  if [ "${2:-}" = antigravity ]; then
+    for rf in "$REPO/global/CLAUDE.md"; do
+      [ -f "$rf" ] && rules+=$'\n\n'"$(head -c 12000 "$rf")"
+    done
+  fi
+  if [ -z "$root" ] || [ "$root" = "$HOME" ] || [ "$root" = "$h" ] || [ "$root" = / ]; then
+    text="Shared memory repo is $REPO (git repo ~/ai-memories, synced by hooks; never run git there).
+No active workspace root was detected; find any project's memory folder with: $REPO/hooks/memory-sync.sh path <project-dir>
+Write durable facts there following $REPO/global/CLAUDE.md: one fact per file with frontmatter, one-line pointer in MEMORY.md.${rules}"
+  else
+    dir="$REPO/projects/$(slug_for "$root")"
+    text="Shared memory for this project is $dir (git repo ~/ai-memories, synced by hooks; never run git there).
 Write durable facts there following $REPO/global/CLAUDE.md: one fact per file with frontmatter, one-line pointer in MEMORY.md.
 MEMORY.md index:
-$(head -c 25000 "$dir/MEMORY.md" 2>/dev/null)"
+$(head -c 25000 "$dir/MEMORY.md" 2>/dev/null)${rules}"
+  fi
   case "$2" in
     cursor)        jq -n --arg t "$text" '{additional_context: $t}' ;;
     copilot)       jq -n --arg t "$text" '{additionalContext: $t}' ;;
     gemini|codex)  jq -n --arg t "$text" '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $t}}' ;;
+    antigravity)   jq -n --arg t "$text" '{injectSteps: [{systemMessage: {systemMessage: $t}}]}' ;;
     kimi)          printf '%s\n' "$text" ;;
   esac
 }
 
 case "${1:-}" in
   start)
-    # start [cursor|copilot|gemini|codex]: the optional client name also prints the memory index as context.
+    # start [cursor|copilot|gemini|codex|antigravity]: the optional client name also prints the memory index as context.
     input=$(cat 2>/dev/null || true)
-    cwd=$(jq -r '.cwd // .workspace_roots[0] // empty' <<<"$input" 2>/dev/null)
-    session=$(jq -r '.session_id // "unknown"' <<<"$input" 2>/dev/null)
+    cwd=$(pick_cwd "$input")
+    session=$(pick_session "$input")
     clear_kimi_context "$session"
     with_lock pull
     link "${cwd:-$PWD}"
@@ -127,8 +167,8 @@ case "${1:-}" in
   context)
     # Kimi SessionStart is observation-only, so inject once on UserPromptSubmit instead.
     input=$(cat 2>/dev/null || true)
-    cwd=$(jq -r '.cwd // .workspace_roots[0] // empty' <<<"$input" 2>/dev/null)
-    session=$(jq -r '.session_id // "unknown"' <<<"$input" 2>/dev/null)
+    cwd=$(pick_cwd "$input")
+    session=$(pick_session "$input")
     state=$(kimi_state_file "$session")
     [ -f "$state" ] && exit 0
     mkdir -p "$KIMI_STATE_DIR"
@@ -137,12 +177,13 @@ case "${1:-}" in
     ;;
   clear-context)
     input=$(cat 2>/dev/null || true)
-    session=$(jq -r '.session_id // "unknown"' <<<"$input" 2>/dev/null)
+    session=$(pick_session "$input")
     clear_kimi_context "$session"
     ;;
   save)
-    cat >/dev/null 2>&1 || true
-    with_lock commit_and_push
+    input=$(cat 2>/dev/null || true)
+    cont=$(jq -r '.continuationActive // false' <<<"$input" 2>/dev/null || echo false)
+    with_lock commit_and_push "${2:-}" "$cont"
     ;;
   link)
     shift; for d in "$@"; do link "$d"; done
